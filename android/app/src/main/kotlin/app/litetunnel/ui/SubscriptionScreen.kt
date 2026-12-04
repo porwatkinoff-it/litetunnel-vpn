@@ -93,6 +93,10 @@ fun SubscriptionScreen(model: AppModel, id: UUID) {
 
             section(header = "Состояние") {
                 ValueRow("Серверов", model.state.serverCount(sub.id).toString())
+                ValueRow("Автовыборов провайдера", model.state.providerGroupCount(sub.id).toString())
+                sub.groupsNote?.let {
+                    Text("Автовыборы: $it", style = LiteType.caption, color = Lite.colors.secondary, modifier = Modifier.padding(RowPadding))
+                }
                 if (sub.skippedCount > 0) {
                     ValueRow("Пропущено строк", sub.skippedCount.toString())
                     if (sub.skippedReasons.isNotEmpty()) {

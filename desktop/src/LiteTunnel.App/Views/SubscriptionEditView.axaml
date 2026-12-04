@@ -47,6 +47,13 @@
             <TextBlock Classes="body" Text="Серверов" />
             <TextBlock Grid.Column="1" Classes="body secondary tabular" Text="{Binding ServerCount}" />
           </Grid>
+          <Rectangle Classes="sep" IsVisible="{Binding HasProviderGroups}" />
+          <Grid Classes="row" ColumnDefinitions="*,Auto" IsVisible="{Binding HasProviderGroups}">
+            <TextBlock Classes="body" Text="Автовыборов провайдера" />
+            <TextBlock Grid.Column="1" Classes="body secondary tabular" Text="{Binding ProviderGroups}" />
+          </Grid>
+          <TextBlock Classes="caption secondary" Text="{Binding GroupsNote}" IsVisible="{Binding HasGroupsNote}"
+                     TextWrapping="Wrap" Margin="16,0,16,12" />
           <Rectangle Classes="sep" IsVisible="{Binding HasSkipped}" />
           <Grid Classes="row" ColumnDefinitions="*,Auto" IsVisible="{Binding HasSkipped}">
             <TextBlock Classes="body" Text="Пропущено строк" />

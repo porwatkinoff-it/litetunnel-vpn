@@ -23,6 +23,8 @@ class SubscriptionResult(
     var meta: SubscriptionMeta = SubscriptionMeta(),
     /** `happ://routing/...` lines found in the body; read later by the routing importer. */
     val routingLines: MutableList<String> = ArrayList(),
+    /** What came of asking for the provider's own groups; null when the answer itself could have held them. */
+    var groupsNote: String? = null,
 )
 
 sealed class SubscriptionError(message: String) : Exception(message) {
@@ -104,6 +106,7 @@ object SubscriptionParser {
             parseJson(text, result)
             return result
         }
+        val unknown = ArrayList<SkippedEntry>()
         for (raw in text.split(newlines)) {
             val line = raw.trim()
             if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) continue
@@ -119,6 +122,8 @@ object SubscriptionParser {
                     result.servers += inner.servers
                     result.skipped += inner.skipped
                     result.routingLines += inner.routingLines
+                } else {
+                    serverScheme(line)?.let { unknown.add(SkippedEntry(line, ShareLinkError.UnsupportedScheme(it).message ?: "")) }
                 }
                 continue
             }
@@ -128,8 +133,22 @@ object SubscriptionParser {
                 result.skipped.add(SkippedEntry(line, e.message ?: ""))
             }
         }
+        // On their own they are no server list: noServers says what came.
+        if (result.servers.isNotEmpty() || result.skipped.isNotEmpty()) result.skipped += unknown
         return result
     }
+
+    private val schemeOfLink = Regex("^[A-Za-z][A-Za-z0-9+.-]*(?=://)")
+    private val notServers = setOf("http", "https", "happ", "incy", "tg", "mailto", "litetunnel")
+    private val notProxies = setOf("direct", "block", "dns", "selector", "urltest")
+
+    /**
+     * The scheme of a link to a server of a kind the app does not know, so that
+     * it is counted as skipped. Web links, and those of other apps' routing and
+     * settings, are not servers.
+     */
+    internal fun serverScheme(line: String): String? =
+        schemeOfLink.find(line)?.value?.lowercase()?.takeIf { it !in notServers }
 
     /**
      * sing-box JSON: proxy outbounds taken as they are. Xray JSON (an array of
@@ -157,7 +176,12 @@ object SubscriptionParser {
 
     private fun parseSingBox(outbounds: List<Json>, result: SubscriptionResult) {
         for (outbound in outbounds) {
-            val proto = ProxyProtocol.of(outbound["type"]?.string) ?: continue
+            val type = outbound["type"]?.string
+            if (type != null && ProxyProtocol.of(type) == null && type !in notProxies) {
+                result.skipped.add(SkippedEntry(outbound["tag"]?.string ?: type, ShareLinkError.UnsupportedScheme(type).message ?: ""))
+                continue
+            }
+            val proto = ProxyProtocol.of(type) ?: continue
             val host = outbound["server"]?.string ?: continue
             val port = outbound["server_port"]?.int
                 ?: outbound["server_ports"]?.array?.firstOrNull()?.string?.substringBefore(':')?.toIntOrNull()
@@ -227,10 +251,12 @@ class SubscriptionClient(
     private val deviceHeaders: Map<String, String>,
     private val timeoutMs: Int = 15_000,
 ) {
-    fun fetch(subscription: Subscription): SubscriptionResult =
-        withJsonFallback(subscription.url) { load(subscription, it) }
+    fun fetch(subscription: Subscription): SubscriptionResult {
+        val result = withJsonFallback(subscription.url) { load(subscription, it) }
+        return withProviderGroups(result, subscription.url) { load(subscription, it, GROUPS_TIMEOUT_MS) }
+    }
 
-    private fun load(subscription: Subscription, url: String): SubscriptionResult {
+    private fun load(subscription: Subscription, url: String, timeoutMs: Int = this.timeoutMs): SubscriptionResult {
         val connection = try {
             URL(url).openConnection() as HttpURLConnection
         } catch (e: Exception) {
@@ -260,6 +286,56 @@ class SubscriptionClient(
     companion object {
         const val DEFAULT_USER_AGENT = "LiteTunnel/0.1"
 
+        /** For an answer worth having only when it comes quickly. */
+        private const val GROUPS_TIMEOUT_MS = 6_000
+
+        /**
+         * Panels choose the format by the app's name and give one they do not
+         * know a list of links, which cannot hold the provider's groups (Xray
+         * balancers). The same servers with the groups are at an address any app
+         * may ask: `<address>/json` in Remnawave, `<address>/v2ray-json` in
+         * Marzban. Its answer is used when it has groups and no fewer servers.
+         */
+        internal fun withProviderGroups(
+            plain: SubscriptionResult,
+            url: String,
+            load: (String) -> SubscriptionResult,
+        ): SubscriptionResult {
+            fun isGroup(server: ParsedServer) = ServerGroup.members(server.outbound) != null
+            if (plain.servers.none { it.shareLink != null } || plain.servers.any(::isGroup)) return plain
+            var refusal = "панель не отдаёт формат Xray JSON"
+            for (format in listOf("json", "v2ray-json")) {
+                val address = formatUrl(url, format) ?: break
+                val json = try {
+                    load(address)
+                } catch (e: SubscriptionError.Http) {
+                    refusal = "панель не отдаёт формат Xray JSON (ответ ${e.code})"
+                    continue
+                } catch (e: SubscriptionError) {
+                    refusal = e.message ?: refusal
+                    continue
+                } catch (e: Exception) {
+                    // No connection or no answer in time: the second would be the same.
+                    refusal = "адрес Xray JSON не ответил"
+                    break
+                }
+                val groups = json.servers.filter(::isGroup)
+                if (groups.isEmpty()) {
+                    refusal = "в формате Xray JSON их нет"
+                    continue
+                }
+                if (json.servers.size - groups.size < plain.servers.size) {
+                    // Fewer servers of their own: only the groups are new.
+                    return SubscriptionResult(
+                        (groups + plain.servers).toMutableList(), plain.skipped, plain.meta, plain.routingLines,
+                    )
+                }
+                return SubscriptionResult(json.servers, json.skipped, plain.meta, plain.routingLines)
+            }
+            plain.groupsNote = refusal
+            return plain
+        }
+
         /**
          * Some Remnawave panels answer blank on the plain address and serve the
          * servers at `<address>/json` (docs.rs/crate/remnawave). A panel without that
@@ -278,14 +354,16 @@ class SubscriptionClient(
             }
 
         /** Null when the address already asks for JSON or has no path to add it to. */
-        internal fun jsonFormatUrl(url: String): String? {
+        internal fun jsonFormatUrl(url: String): String? = formatUrl(url, "json")
+
+        internal fun formatUrl(url: String, format: String): String? {
             val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return null
             val scheme = uri.scheme ?: return null
             val authority = uri.rawAuthority ?: return null
             val path = uri.rawPath.orEmpty().trimEnd('/')
-            if (path.isEmpty() || path.endsWith("/json")) return null
+            if (path.isEmpty() || path.endsWith("/json") || path.endsWith("/v2ray-json")) return null
             val query = uri.rawQuery?.let { "?$it" }.orEmpty()
-            return "$scheme://$authority$path/json$query"
+            return "$scheme://$authority$path/$format$query"
         }
     }
 }

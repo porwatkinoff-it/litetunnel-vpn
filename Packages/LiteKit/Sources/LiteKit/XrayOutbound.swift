@@ -20,7 +20,29 @@ public enum XrayOutbound {
     static func wrap(_ xray: JSONValue) -> JSONValue {
         var inner = xray
         inner["tag"] = nil
+        if inner["protocol"]?.stringValue?.lowercased() == "vless" { fillEncryption(&inner) }
         return ["type": .string(type), "outbound": inner]
+    }
+
+    /// Xray refuses a VLESS user without `encryption`, and one such server
+    /// would keep the whole config, with every other server, from starting.
+    private static func fillEncryption(_ xray: inout JSONValue) {
+        func filled(_ user: JSONValue) -> JSONValue {
+            var user = user
+            if ShareLink.nonEmpty(user["encryption"]?.stringValue) == nil { user["encryption"] = "none" }
+            return user
+        }
+        guard var settings = xray["settings"] else { return }
+        if let hops = settings["vnext"]?.arrayValue {
+            settings["vnext"] = .array(hops.map { hop in
+                var hop = hop
+                if let users = hop["users"]?.arrayValue { hop["users"] = .array(users.map(filled)) }
+                return hop
+            })
+        } else if settings["id"] != nil {
+            settings = filled(settings)
+        }
+        xray["settings"] = settings
     }
 
     /// The Xray outbound inside, or nil for any other outbound.

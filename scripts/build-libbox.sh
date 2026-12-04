@@ -4,7 +4,7 @@
 # small (iOS kills a packet tunnel that goes past ~50 MB).
 set -euo pipefail
 
-SING_BOX_TAG="${SING_BOX_TAG:-v1.14.4}"
+SING_BOX_TAG="${SING_BOX_TAG:-v1.14.7}"
 GOMOBILE_VERSION="v0.1.13"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/build/sing-box"
@@ -21,6 +21,14 @@ PATCH="$ROOT/scripts/patches/sing-box-reality-mlkem.patch"
 git -C "$SRC" apply --reverse --check "$PATCH" 2>/dev/null || git -C "$SRC" apply "$PATCH"
 # The xray outbound, for the servers only Xray reaches (XHTTP, mKCP...).
 "$ROOT/scripts/xray/apply.sh" "$SRC"
+
+# The core writes a heap profile when iOS runs low on memory, reading the Go
+# runtime's own structures. With a Go it does not match, that crashed the tunnel
+# several times a day (1.14.4 with Go 1.27).
+PROFILE_PKG="experimental/libbox/internal/oomprofile"
+cp "$ROOT/scripts/oomprofile/pressure_test.go" "$SRC/$PROFILE_PKG/"
+(cd "$SRC" && go test -count=1 -ldflags=-checklinkname=0 -run TestHeapProfileUnderPressure "./$PROFILE_PKG/")
+rm "$SRC/$PROFILE_PKG/pressure_test.go"
 
 go install "github.com/sagernet/gomobile/cmd/gomobile@$GOMOBILE_VERSION"
 go install "github.com/sagernet/gomobile/cmd/gobind@$GOMOBILE_VERSION"

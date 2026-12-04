@@ -1,15 +1,14 @@
-Reality: send X25519MLKEM768 instead of removing it.
+Reality: send X25519MLKEM768 with every fingerprint.
 
 Since XTLS/REALITY 8cdf7bf (2026-09-08, in Xray 26.9) the server rejects a
-ClientHello without an X25519MLKEM768 key share before X25519, and sing-box
-1.14.4 strips that share from every fingerprint, so no sing-box client gets
-through. This keeps the share (Chrome 131+), adds it to fingerprints that
-lack it (Safari, iOS, Firefox, Edge), and signs the session ID with the key
-the server picks: the X25519 share, else the X25519 half of the hybrid one.
+ClientHello without an X25519MLKEM768 key share before X25519. sing-box keeps
+the share since 1.14.5, but only where the fingerprint has one (Chrome 131+).
+This adds it to fingerprints that lack it (Safari, iOS, Firefox, Edge), and
+signs the session ID with the key the server picks: the X25519 share, else the X25519 half of the hybrid one.
 Applied by scripts/build-libbox.sh and android/scripts/build-libbox-android.sh.
 
 diff --git a/common/tls/reality_client.go b/common/tls/reality_client.go
-index be4806f..ab4112a 100644
+index c280e49..caa3585 100644
 --- a/common/tls/reality_client.go
 +++ b/common/tls/reality_client.go
 @@ -23,6 +23,7 @@ import (
@@ -20,42 +19,22 @@ index be4806f..ab4112a 100644
  	"strings"
  	"time"
  	"unsafe"
-@@ -30,7 +31,6 @@ import (
- 	"github.com/sagernet/sing-box/adapter"
- 	C "github.com/sagernet/sing-box/constant"
- 	"github.com/sagernet/sing-box/option"
--	"github.com/sagernet/sing/common"
- 	"github.com/sagernet/sing/common/debug"
- 	E "github.com/sagernet/sing/common/exceptions"
- 	"github.com/sagernet/sing/common/logger"
-@@ -140,24 +140,11 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+@@ -145,9 +146,12 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  	uConfig.InsecureSkipVerify = true
  	uConfig.SessionTicketsDisabled = true
  	uConfig.VerifyPeerCertificate = verifier.VerifyPeerCertificate
 -	uConn := utls.UClient(conn, uConfig, e.uClient.id)
--	verifier.UConn = uConn
--	err := uConn.BuildHandshakeState()
 +	uConn, err := realityUClient(conn, uConfig, e.uClient.id)
++	if err != nil {
++		return nil, err
++	}
+ 	verifier.UConn = uConn
+-	err := uConn.BuildHandshakeState()
++	err = uConn.BuildHandshakeState()
  	if err != nil {
  		return nil, err
  	}
--	for _, extension := range uConn.Extensions {
--		if ce, ok := extension.(*utls.SupportedCurvesExtension); ok {
--			ce.Curves = common.Filter(ce.Curves, func(curveID utls.CurveID) bool {
--				return curveID != utls.X25519MLKEM768
--			})
--		}
--		if ks, ok := extension.(*utls.KeyShareExtension); ok {
--			ks.KeyShares = common.Filter(ks.KeyShares, func(share utls.KeyShare) bool {
--				return share.Group != utls.X25519MLKEM768
--			})
--		}
--	}
-+	verifier.UConn = uConn
- 	err = uConn.BuildHandshakeState()
- 	if err != nil {
- 		return nil, err
-@@ -200,7 +187,12 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+@@ -172,7 +176,12 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  	if keyShareKeys == nil {
  		return nil, E.New("nil KeyShareKeys")
  	}
@@ -68,7 +47,7 @@ index be4806f..ab4112a 100644
  	if ecdheKey == nil {
  		return nil, E.New("nil ecdheKey")
  	}
-@@ -242,6 +234,62 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+@@ -214,6 +223,62 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  	return &realityClientConnWrapper{uConn}, nil
  }
  
@@ -128,6 +107,6 @@ index be4806f..ab4112a 100644
 +	return index
 +}
 +
- func realityClientFallback(ctx context.Context, uConn net.Conn, serverName string, fingerprint utls.ClientHelloID) {
- 	defer uConn.Close()
- 	client := &http.Client{
+ func realityClientFallback(ctx context.Context, timeout time.Duration, uConn net.Conn, serverName string, fingerprint utls.ClientHelloID) {
+ 	if timeout > 0 {
+ 		var cancel context.CancelFunc

@@ -14,7 +14,7 @@
 # Needs Go, Xcode, python3, curl. Builds into build/e2e; rm -rf it to start over.
 set -uo pipefail
 
-SING_BOX_TAG="${SING_BOX_TAG:-v1.14.4}"
+SING_BOX_TAG="${SING_BOX_TAG:-v1.14.7}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 SRC="$ROOT/build/sing-box"

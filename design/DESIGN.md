@@ -194,8 +194,8 @@ Sections in this order, with these labels:
    обновления подписки. Footer explains the check, then the chosen way.
 7. **Дополнительно**: Определять сайт (sniffing) · Сетевой стек · MTU ·
    Журнал · Открыть журнал ›. The journal starts with when the VPN went on
-   and off and why (the system's stop reason, or "оборвался" when iOS
-   unloaded the tunnel), and is readable with the VPN off.
+   and off and why (the system's stop reason, or "оборвался" when it
+   crashed or was unloaded), and is readable with the VPN off.
 8. **О приложении**: Версия · Ядро sing-box (GPLv3) link.
 
 Footers are written as on iOS (`App/Shared/Views/SettingsView.swift`).
@@ -253,6 +253,10 @@ Xray-core inside the same core, as an outbound
 `{"type": "xray", "outbound": {<Xray outbound, no tag>}}` that routing,
 groups and ping treat like any other.
 
+- Provider groups: when a subscription answers with links
+  and no group, `<address>/json` and then `/v2ray-json` are asked once per
+  update. The answer is used when it has groups; «Состояние» shows
+  «Автовыборов провайдера» and, with none, why.
 - From a link: XHTTP / splithttp (with `extra`, `mode`, HTTP/3), mKCP (seed,
   header), VLESS Encryption, TCP with an HTTP header. From Xray JSON: every
   outbound sing-box refuses, and every one with `finalmask`.

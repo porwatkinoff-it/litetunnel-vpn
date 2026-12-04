@@ -690,4 +690,155 @@ public class SubscriptionTests
         state = (state with { SelectedServerId = state.ServersOf(state.Subscriptions[2].Id)[0].Id }).RaiseSubscriptionInUse();
         Assert.Equal(["B", "A", "C"], Names(state));
     }
+
+    private static SubscriptionResult Body(string text) => SubscriptionParser.ParseBody(Encoding.UTF8.GetBytes(text));
+
+    [Fact]
+    public void ServersOfUnknownKindAreCounted()
+    {
+        var links = Body("""
+            wireguard://key@example.com:51820#WG
+            https://example.com/help
+            happ://routing/add/e30=
+            trojan://secret@example.com:443#ok
+            """);
+        Assert.Single(links.Servers);
+        Assert.Single(links.Skipped);
+        Assert.Contains("wireguard", links.Skipped[0].Reason);
+
+        var json = Body("""
+            {"outbounds": [{"type": "selector", "tag": "s", "outbounds": ["a"]}, {"type": "direct", "tag": "d"},
+            {"type": "anytls", "tag": "a", "server": "example.com", "server_port": 443},
+            {"type": "trojan", "tag": "t", "server": "example.com", "server_port": 443, "password": "x"}]}
+            """);
+        Assert.Single(json.Servers);
+        Assert.Equal(["a"], json.Skipped.Select(s => s.Line));
+    }
+
+    [Fact]
+    public void VlessWithoutEncryptionGetsNone()
+    {
+        var servers = Body("""
+            [{"remarks": "x", "outbounds": [{"tag": "proxy", "protocol": "vless",
+            "settings": {"vnext": [{"address": "example.com", "port": 443, "users": [{"id": "11111111-2222-3333-4444-555555555555"}]}]},
+            "streamSettings": {"network": "xhttp", "security": "tls"}}]},
+            {"remarks": "flat", "outbounds": [{"tag": "proxy", "protocol": "vless",
+            "settings": {"address": "example.org", "port": 443, "id": "11111111-2222-3333-4444-555555555555"},
+            "streamSettings": {"network": "xhttp", "security": "tls"}}]}]
+            """).Servers;
+        Assert.Equal(2, servers.Count);
+        Assert.Equal("none", servers[0].Outbound["outbound"]?["settings"]?["vnext"]?[0]?["users"]?[0]?["encryption"]?.AsString);
+        Assert.Equal("none", servers[1].Outbound["outbound"]?["settings"]?["encryption"]?.AsString);
+    }
+
+    // Provider groups
+
+    private static SubscriptionResult PlainLinks() => Body("""
+        trojan://secret@a.example.com:443#A
+        trojan://secret@b.example.com:443#B
+        """);
+
+    private static SubscriptionResult XrayJson(int singles)
+    {
+        static string Proxy(string tag, string host) =>
+            $$$"""{"tag": "{{{tag}}}", "protocol": "trojan", "settings": {"servers": [{"address": "{{{host}}}", "port": 443, "password": "secret"}]}, "streamSettings": {"network": "tcp", "security": "tls"}}""";
+        var rows = new[] { "a", "b", "c" }.Take(singles)
+            .Select(n => $$$"""{"remarks": "{{{n}}}", "outbounds": [{{{Proxy("proxy", $"{n}.example.com")}}}]}""");
+        var group = $$$"""{"remarks": "Авто", "outbounds": [{{{Proxy("p-1", "a.example.com")}}}, {{{Proxy("p-2", "b.example.com")}}}], "routing": {"balancers": [{"tag": "b", "selector": ["p-"]}]}}""";
+        return Body("[" + string.Join(",", new[] { group }.Concat(rows)) + "]");
+    }
+
+    private static List<string> Groups(SubscriptionResult result) =>
+        result.Servers.Where(s => ServerGroup.Members(s.Outbound) is not null).Select(s => s.Name).ToList();
+
+    [Fact]
+    public async Task ProviderGroupsComeFromTheJsonAddress()
+    {
+        var asked = new List<string>();
+        var result = await SubscriptionClient.WithProviderGroups(PlainLinks(), "https://s.example.com/abc", url =>
+        {
+            asked.Add(url);
+            return Task.FromResult(XrayJson(2));
+        });
+        Assert.Equal(["https://s.example.com/abc/json"], asked);
+        Assert.Equal(["Авто"], Groups(result));
+        Assert.Equal(3, result.Servers.Count);
+        Assert.Null(result.GroupsNote);
+
+        var sub = new Subscription { Name = "s", Url = "https://s.example.com/abc" };
+        var state = new AppState { Subscriptions = [sub] }.Apply(result, sub.Id);
+        Assert.Equal(1, state.ProviderGroupCount(sub.Id));
+        Assert.Equal(2, state.ServerCount(sub.Id));
+    }
+
+    [Fact]
+    public async Task MarzbanAddressIsTriedNext()
+    {
+        var asked = new List<string>();
+        var result = await SubscriptionClient.WithProviderGroups(PlainLinks(), "https://s.example.com/abc/", url =>
+        {
+            asked.Add(url);
+            if (asked.Count == 1) throw SubscriptionException.Http(404);
+            return Task.FromResult(XrayJson(2));
+        });
+        Assert.Equal(["https://s.example.com/abc/json", "https://s.example.com/abc/v2ray-json"], asked);
+        Assert.Equal(["Авто"], Groups(result));
+    }
+
+    [Fact]
+    public async Task NoServerIsLostForAGroup()
+    {
+        var result = await SubscriptionClient.WithProviderGroups(PlainLinks(), "https://s.example.com/abc", _ => Task.FromResult(XrayJson(1)));
+        Assert.Equal(["Авто"], Groups(result));
+        Assert.Equal(["Авто", "A", "B"], result.Servers.Select(s => s.Name));
+    }
+
+    [Fact]
+    public async Task PlainListStaysWhenThereIsNoJson()
+    {
+        var plain = PlainLinks();
+        var refused = await SubscriptionClient.WithProviderGroups(plain, "https://s.example.com/abc",
+            _ => Task.FromException<SubscriptionResult>(SubscriptionException.Http(404)));
+        Assert.Equal(plain.Servers, refused.Servers);
+        Assert.Equal("панель не отдаёт формат Xray JSON (ответ 404)", refused.GroupsNote);
+
+        var asked = 0;
+        var silent = await SubscriptionClient.WithProviderGroups(PlainLinks(), "https://s.example.com/abc", _ =>
+        {
+            asked++;
+            return Task.FromException<SubscriptionResult>(new IOException("Сервер подписки не ответил вовремя"));
+        });
+        Assert.Equal(2, silent.Servers.Count);
+        Assert.Equal(1, asked);
+        Assert.Equal("адрес Xray JSON не ответил", silent.GroupsNote);
+    }
+
+    [Fact]
+    public async Task JsonAnswerIsNotAskedForAgain()
+    {
+        var asked = 0;
+        var json = XrayJson(2);
+        var result = await SubscriptionClient.WithProviderGroups(json, "https://s.example.com/abc", _ =>
+        {
+            asked++;
+            return Task.FromResult(json);
+        });
+        Assert.Equal(0, asked);
+        Assert.Same(json, result);
+    }
+
+    [Theory]
+    [InlineData("https://s.example.com/abc", "https://s.example.com/abc/v2ray-json")]
+    [InlineData("https://s.example.com/abc/v2ray-json", null)]
+    public void V2rayJsonFormatUrl(string address, string? expected) =>
+        Assert.Equal(expected, SubscriptionClient.FormatUrl(address, "v2ray-json"));
+
+    [Fact]
+    public void GroupsNoteIsSaved()
+    {
+        var sub = new Subscription { Name = "s", Url = "https://s.example.com/abc", GroupsNote = "в формате Xray JSON их нет" };
+        var state = new AppState { Subscriptions = [sub] };
+        var loaded = StateCodec.Decode(StateCodec.Encode(state));
+        Assert.Equal("в формате Xray JSON их нет", loaded.Subscriptions[0].GroupsNote);
+    }
 }

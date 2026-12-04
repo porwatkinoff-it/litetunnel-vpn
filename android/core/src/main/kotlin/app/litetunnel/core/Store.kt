@@ -141,6 +141,7 @@ object StateCodec {
         "announce" to s.announce,
         "skippedCount" to s.skippedCount,
         "skippedReasons" to Json.strings(s.skippedReasons),
+        "groupsNote" to s.groupsNote,
     )
 
     private fun decodeSubscription(json: Json): Subscription? {
@@ -167,6 +168,7 @@ object StateCodec {
             announce = json["announce"]?.string,
             skippedCount = json["skippedCount"]?.int ?: 0,
             skippedReasons = json["skippedReasons"]?.array?.mapNotNull { it.string }.orEmpty(),
+            groupsNote = json["groupsNote"]?.string,
         )
     }
 

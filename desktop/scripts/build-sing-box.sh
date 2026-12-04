@@ -13,7 +13,7 @@
 # Output: desktop/vendor/sing-box-<version>/<os>-<arch>/, plus BUILD.txt there.
 set -euo pipefail
 
-SING_BOX_TAG="${SING_BOX_TAG:-v1.14.4}"
+SING_BOX_TAG="${SING_BOX_TAG:-v1.14.7}"
 VERSION="${SING_BOX_TAG#v}"
 DESKTOP="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$DESKTOP/.." && pwd)"

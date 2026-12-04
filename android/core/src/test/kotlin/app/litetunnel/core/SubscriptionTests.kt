@@ -650,4 +650,100 @@ class SubscriptionTests {
         state = state.copy(selectedServerId = state.servers(state.subscriptions[2].id).first().id).raiseSubscriptionInUse()
         assertEquals(listOf("B", "A", "C"), state.names)
     }
+
+    // provider groups
+
+    private val plainLinks get() = SubscriptionParser.parseBody(
+        "trojan://secret@a.example.com:443#A\ntrojan://secret@b.example.com:443#B".toByteArray(),
+    )
+
+    private fun xrayJson(singles: Int): SubscriptionResult {
+        fun proxy(tag: String, host: String) =
+            """{"tag": "$tag", "protocol": "trojan", "settings": {"servers": [{"address": "$host", "port": 443, "password": "secret"}]},""" +
+                """ "streamSettings": {"network": "tcp", "security": "tls"}}"""
+        val rows = listOf("a", "b", "c").take(singles).map { """{"remarks": "$it", "outbounds": [${proxy("proxy", "$it.example.com")}]}""" }
+        val group = """{"remarks": "Авто", "outbounds": [${proxy("p-1", "a.example.com")}, ${proxy("p-2", "b.example.com")}],""" +
+            """ "routing": {"balancers": [{"tag": "b", "selector": ["p-"]}]}}"""
+        return SubscriptionParser.parseBody("[${(listOf(group) + rows).joinToString(",")}]".toByteArray())
+    }
+
+    private fun groups(result: SubscriptionResult) = result.servers.filter { ServerGroup.members(it.outbound) != null }.map { it.name }
+
+    @Test
+    fun providerGroupsComeFromTheJsonAddress() {
+        val asked = ArrayList<String>()
+        val result = SubscriptionClient.withProviderGroups(plainLinks, "https://s.example.com/abc") { asked += it; xrayJson(2) }
+        assertEquals(listOf("https://s.example.com/abc/json"), asked)
+        assertEquals(listOf("Авто"), groups(result))
+        assertEquals(3, result.servers.size)
+        assertNull(result.groupsNote)
+        val sub = Subscription(name = "s", url = "https://s.example.com/abc")
+        val state = AppState(subscriptions = listOf(sub)).apply(result, sub.id)
+        assertEquals(1, state.providerGroupCount(sub.id))
+        assertEquals("a group repeats the servers", 2, state.serverCount(sub.id))
+    }
+
+    @Test
+    fun marzbanAddressIsTriedNext() {
+        val asked = ArrayList<String>()
+        val result = SubscriptionClient.withProviderGroups(plainLinks, "https://s.example.com/abc/") {
+            asked += it
+            if (asked.size == 1) throw SubscriptionError.Http(404)
+            xrayJson(2)
+        }
+        assertEquals(listOf("https://s.example.com/abc/json", "https://s.example.com/abc/v2ray-json"), asked)
+        assertEquals(listOf("Авто"), groups(result))
+    }
+
+    @Test
+    fun noServerIsLostForAGroup() {
+        val result = SubscriptionClient.withProviderGroups(plainLinks, "https://s.example.com/abc") { xrayJson(1) }
+        assertEquals(listOf("Авто", "A", "B"), result.servers.map { it.name })
+    }
+
+    @Test
+    fun plainListStaysWhenThereIsNoJson() {
+        val refused = SubscriptionClient.withProviderGroups(plainLinks, "https://s.example.com/abc") { throw SubscriptionError.Http(404) }
+        assertEquals(plainLinks.servers, refused.servers)
+        assertEquals("панель не отдаёт формат Xray JSON (ответ 404)", refused.groupsNote)
+        var asked = 0
+        val silent = SubscriptionClient.withProviderGroups(plainLinks, "https://s.example.com/abc") {
+            asked++
+            throw java.net.SocketTimeoutException()
+        }
+        assertEquals(plainLinks.servers, silent.servers)
+        assertEquals(1, asked)
+    }
+
+    @Test
+    fun jsonAnswerIsNotAskedForAgain() {
+        val json = xrayJson(2)
+        val result = SubscriptionClient.withProviderGroups(json, "https://s.example.com/abc") { fail("asked"); json }
+        assertEquals(json.servers, result.servers)
+    }
+
+    @Test
+    fun serversOfUnknownKindAreCounted() {
+        val links = SubscriptionParser.parseBody(
+            "wireguard://key@example.com:51820#WG\nhttps://example.com/help\nhappy://x\ntrojan://secret@example.com:443#ok".toByteArray(),
+        )
+        assertEquals(1, links.servers.size)
+        assertEquals(listOf("wireguard", "happy"), links.skipped.map { it.line.substringBefore("://") })
+        val json = SubscriptionParser.parseBody(
+            ("""{"outbounds": [{"type": "selector", "tag": "s", "outbounds": ["a"]}, {"type": "direct", "tag": "d"},""" +
+                """ {"type": "anytls", "tag": "a", "server": "example.com", "server_port": 443},""" +
+                """ {"type": "trojan", "tag": "t", "server": "example.com", "server_port": 443, "password": "x"}]}""").toByteArray(),
+        )
+        assertEquals(1, json.servers.size)
+        assertEquals(listOf("a"), json.skipped.map { it.line })
+    }
+
+    @Test
+    fun vlessWithoutEncryptionGetsNone() {
+        val body = """[{"remarks": "x", "outbounds": [{"tag": "proxy", "protocol": "vless",""" +
+            """ "settings": {"vnext": [{"address": "example.com", "port": 443, "users": [{"id": "11111111-2222-3333-4444-555555555555"}]}]},""" +
+            """ "streamSettings": {"network": "xhttp", "security": "tls"}}]}]"""
+        val server = SubscriptionParser.parseBody(body.toByteArray()).servers.single()
+        assertEquals("none", server.outbound["outbound"]?.get("settings")?.get("vnext")?.get(0)?.get("users")?.get(0)?.get("encryption")?.string)
+    }
 }

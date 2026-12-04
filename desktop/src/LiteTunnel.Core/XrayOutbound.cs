@@ -29,7 +29,32 @@ public static class XrayOutbound
     private static readonly Json Empty = Json.Object();
 
     /// <summary>The sing-box outbound for an Xray one. The tag is the config's own and would make the same server look like two.</summary>
-    public static Json Wrap(Json xray) => Json.Object(("type", Type), ("outbound", xray.With("tag", null)));
+    public static Json Wrap(Json xray)
+    {
+        var inner = xray.With("tag", null);
+        if (string.Equals(inner["protocol"]?.AsString, "vless", StringComparison.OrdinalIgnoreCase)) inner = WithEncryption(inner);
+        return Json.Object(("type", Type), ("outbound", inner));
+    }
+
+    /// <summary>
+    /// Xray refuses a VLESS user without <c>encryption</c>, and one such server
+    /// would keep the whole config, with every other server, from starting.
+    /// </summary>
+    private static Json WithEncryption(Json xray)
+    {
+        static Json Filled(Json user) =>
+            string.IsNullOrEmpty(user["encryption"]?.AsString) ? user.With("encryption", new JString("none")) : user;
+        if (xray["settings"] is not { } settings) return xray;
+        Json fixedSettings;
+        if (settings["vnext"]?.AsArray is { } hops)
+            fixedSettings = settings.With("vnext", Json.Array(hops.Select(hop =>
+                hop["users"]?.AsArray is { } users ? hop.With("users", Json.Array(users.Select(Filled))) : hop)));
+        else if (settings["id"] is not null)
+            fixedSettings = Filled(settings);
+        else
+            return xray;
+        return xray.With("settings", fixedSettings);
+    }
 
     /// <summary>The Xray outbound inside, or null for any other outbound.</summary>
     public static Json? Inner(Json outbound) => outbound["type"]?.AsString == Type ? outbound["outbound"] : null;

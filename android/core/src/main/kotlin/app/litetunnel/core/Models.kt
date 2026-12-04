@@ -135,6 +135,8 @@ data class Subscription(
     val skippedCount: Int = 0,
     /** Why entries were skipped, without the entries: those hold keys. */
     val skippedReasons: List<String> = emptyList(),
+    /** Why the provider's own groups are not in the list, when they were asked for. */
+    val groupsNote: String? = null,
 ) {
     fun isDue(now: Instant): Boolean {
         val last = lastUpdated ?: return true
@@ -288,6 +290,7 @@ data class AppState(
             lastError = null,
             skippedCount = result.skipped.size,
             skippedReasons = result.skipped.map { it.reason }.distinct().take(5),
+            groupsNote = result.groupsNote,
         )
         val subs = subscriptions.toMutableList().also { it[index] = sub }
 
@@ -347,6 +350,9 @@ data class AppState(
         }
         return if (next.servers == servers && next.selectedServerId == selectedServerId) this else next
     }
+
+    /** How many groups of its own the provider put in a subscription. */
+    fun providerGroupCount(subscriptionId: UUID?): Int = servers(subscriptionId).count { it.isGroup && !it.isAuto }
 
     /** How many different servers a subscription holds, however many rows repeat them. */
     fun serverCount(subscriptionId: UUID?): Int = ServerGroup.uniqueMembers(servers(subscriptionId)).size

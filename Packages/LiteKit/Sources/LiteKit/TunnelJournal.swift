@@ -5,7 +5,7 @@ import Foundation
 ///
 /// The tunnel writes a marker when it starts and removes it when the system
 /// stops it. A marker left behind means the process ended without a stop:
-/// iOS unloaded it, almost always for using too much memory.
+/// it crashed, or iOS unloaded it for using too much memory.
 /// Written only on start, stop and errors: nothing here runs on a timer.
 public struct TunnelJournal {
     public static let maxLines = 40
@@ -82,7 +82,7 @@ public struct TunnelJournal {
     private func cutOffLine() -> String? {
         guard let data = try? Data(contentsOf: marker) else { return nil }
         let since = String(decoding: data, as: UTF8.self)
-        return "VPN оборвался: система выгрузила туннель, включённый \(since), без остановки (обычно из-за нехватки памяти)"
+        return "VPN оборвался: туннель, включённый \(since), завершился без остановки (сбой ядра или нехватка памяти)"
     }
 
     private func read() -> [String] {

@@ -23,7 +23,30 @@ object XrayOutbound {
     private val empty: Json = JObject(emptyMap())
 
     /** The sing-box outbound for an Xray one. The tag is the config's own and would make the same server look like two. */
-    fun wrap(xray: Json): Json = obj("type" to TYPE, "outbound" to xray.with("tag", null))
+    fun wrap(xray: Json): Json {
+        var inner = xray.with("tag", null)
+        if (inner["protocol"]?.string?.lowercase() == "vless") inner = withEncryption(inner)
+        return obj("type" to TYPE, "outbound" to inner)
+    }
+
+    /**
+     * Xray refuses a VLESS user without `encryption`, and one such server
+     * would keep the whole config, with every other server, from starting.
+     */
+    private fun withEncryption(xray: Json): Json {
+        fun filled(user: Json): Json =
+            if (user["encryption"]?.string.isNullOrEmpty()) user.with("encryption", JString("none")) else user
+        val settings = xray["settings"] ?: return xray
+        val hops = settings["vnext"]?.array
+        val fixed = when {
+            hops != null -> settings.with("vnext", JArray(hops.map { hop ->
+                hop["users"]?.array?.let { hop.with("users", JArray(it.map(::filled))) } ?: hop
+            }))
+            settings["id"] != null -> filled(settings)
+            else -> settings
+        }
+        return xray.with("settings", fixed)
+    }
 
     /** The Xray outbound inside, or null for any other outbound. */
     fun inner(outbound: Json): Json? = if (outbound["type"]?.string == TYPE) outbound["outbound"] else null

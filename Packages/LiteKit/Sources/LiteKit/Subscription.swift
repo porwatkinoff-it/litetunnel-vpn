@@ -22,6 +22,9 @@ public struct SubscriptionResult: Sendable {
     public var meta: SubscriptionMeta
     /// `happ://routing/...` lines found in the body; read later by the routing importer.
     public var routingLines: [String]
+    /// What came of asking for the provider's own groups; nil when the answer
+    /// itself could have held them.
+    public var groupsNote: String? = nil
 }
 
 public enum SubscriptionError: Error, LocalizedError, Equatable {
@@ -113,6 +116,7 @@ public enum SubscriptionParser {
             parseJSON(text, into: &result)
             return result
         }
+        var unknown: [SkippedEntry] = []
         for raw in text.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//") { continue }
@@ -127,6 +131,8 @@ public enum SubscriptionParser {
                     result.servers += inner.servers
                     result.skipped += inner.skipped
                     result.routingLines += inner.routingLines
+                } else if let scheme = serverScheme(of: line) {
+                    unknown.append(SkippedEntry(line: line, reason: ShareLinkError.unsupportedScheme(scheme).localizedDescription))
                 }
                 continue
             }
@@ -136,8 +142,24 @@ public enum SubscriptionParser {
                 result.skipped.append(SkippedEntry(line: line, reason: error.localizedDescription))
             }
         }
+        // On their own they are no server list: `noServers` says what came.
+        if !result.servers.isEmpty || !result.skipped.isEmpty { result.skipped += unknown }
         return result
     }
+
+    /// The scheme of a link to a server of a kind the app does not know, so
+    /// that it is counted as skipped. Web links, and those of other apps'
+    /// routing and settings, are not servers.
+    static func serverScheme(of line: String) -> String? {
+        guard let range = line.range(of: "^[A-Za-z][A-Za-z0-9+.-]*(?=://)", options: .regularExpression) else { return nil }
+        let scheme = line[range].lowercased()
+        return notServers.contains(scheme) ? nil : scheme
+    }
+
+    private static let notServers: Set<String> = ["http", "https", "happ", "incy", "tg", "mailto", "litetunnel"]
+
+    /// sing-box outbounds that are not servers.
+    private static let notProxies: Set<String> = ["direct", "block", "dns", "selector", "urltest"]
 
     /// sing-box JSON: proxy outbounds taken as they are. Xray JSON (an array of
     /// configs, one per server, or one config): converted by XrayConfig.
@@ -161,6 +183,11 @@ public enum SubscriptionParser {
 
     static func parseSingBox(_ outbounds: [JSONValue], into result: inout SubscriptionResult) {
         for outbound in outbounds {
+            if let type = outbound["type"]?.stringValue, ProxyProtocol(rawValue: type) == nil, !notProxies.contains(type) {
+                result.skipped.append(SkippedEntry(line: outbound["tag"]?.stringValue ?? type,
+                                                   reason: ShareLinkError.unsupportedScheme(type).localizedDescription))
+                continue
+            }
             guard let type = outbound["type"]?.stringValue,
                   let proto = ProxyProtocol(rawValue: type),
                   let host = outbound["server"]?.stringValue,
@@ -221,7 +248,59 @@ public struct SubscriptionClient: Sendable {
     public init() {}
 
     public func fetch(_ subscription: Subscription) async throws -> SubscriptionResult {
-        try await Self.withJSONFallback(subscription.url) { try await load(subscription, from: $0) }
+        let result = try await Self.withJSONFallback(subscription.url) { try await load(subscription, from: $0) }
+        return await Self.withProviderGroups(result, url: subscription.url) { url in
+            try await load(subscription, from: url, timeout: Self.groupsTimeout)
+        }
+    }
+
+    /// For an answer worth having only when it comes quickly.
+    private static let groupsTimeout: TimeInterval = 6
+
+    /// Panels choose the format by the app's name and give one they do not
+    /// know a list of links, which cannot hold the provider's groups (Xray
+    /// balancers). The same servers with the groups are at an address any app
+    /// may ask: `<address>/json` in Remnawave, `<address>/v2ray-json` in
+    /// Marzban. Its answer is used when it has groups and no fewer servers.
+    static func withProviderGroups(_ plain: SubscriptionResult, url: URL,
+                                   load: (URL) async throws -> SubscriptionResult) async -> SubscriptionResult {
+        guard plain.servers.contains(where: { $0.shareLink != nil }),
+              !plain.servers.contains(where: { ServerGroup.members(of: $0.outbound) != nil })
+        else { return plain }
+        var result = plain
+        var refusal = "панель не отдаёт формат Xray JSON"
+        for format in ["json", "v2ray-json"] {
+            guard let address = formatURL(url, format) else { break }
+            let json: SubscriptionResult
+            do {
+                json = try await load(address)
+            } catch SubscriptionError.http(let code) {
+                refusal = "панель не отдаёт формат Xray JSON (ответ \(code))"
+                continue
+            } catch let error as SubscriptionError {
+                refusal = error.localizedDescription
+                continue
+            } catch {
+                // No connection or no answer in time: the second would be the same.
+                refusal = "адрес Xray JSON не ответил"
+                break
+            }
+            let groups = json.servers.filter { ServerGroup.members(of: $0.outbound) != nil }
+            guard !groups.isEmpty else {
+                refusal = "в формате Xray JSON их нет"
+                continue
+            }
+            guard json.servers.count - groups.count >= plain.servers.count else {
+                // Fewer servers of their own: only the groups are new.
+                result.servers = groups + plain.servers
+                return result
+            }
+            result.servers = json.servers
+            result.skipped = json.skipped
+            return result
+        }
+        result.groupsNote = refusal
+        return result
     }
 
     /// Some Remnawave panels answer blank on the plain address and serve the
@@ -241,16 +320,19 @@ public struct SubscriptionClient: Sendable {
     }
 
     /// Nil when the address already asks for JSON or has no path to add it to.
-    static func jsonFormatURL(_ url: URL) -> URL? {
+    static func jsonFormatURL(_ url: URL) -> URL? { formatURL(url, "json") }
+
+    static func formatURL(_ url: URL, _ format: String) -> URL? {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         var path = parts.percentEncodedPath
         while path.hasSuffix("/") { path.removeLast() }
-        guard !path.isEmpty, !path.hasSuffix("/json") else { return nil }
-        parts.percentEncodedPath = path + "/json"
+        guard !path.isEmpty, !path.hasSuffix("/json"), !path.hasSuffix("/v2ray-json") else { return nil }
+        parts.percentEncodedPath = path + "/" + format
         return parts.url
     }
 
-    private func load(_ subscription: Subscription, from url: URL) async throws -> SubscriptionResult {
+    private func load(_ subscription: Subscription, from url: URL, timeout: TimeInterval? = nil) async throws -> SubscriptionResult {
+        let timeout = timeout ?? self.timeout
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout * 2

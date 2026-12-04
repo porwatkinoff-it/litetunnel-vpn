@@ -3,7 +3,7 @@
 # protocol set as Libbox.xcframework in scripts/build-libbox.sh.
 set -euo pipefail
 
-SING_BOX_TAG="${SING_BOX_TAG:-v1.14.4}"
+SING_BOX_TAG="${SING_BOX_TAG:-v1.14.7}"
 GOMOBILE_VERSION="v0.1.13"
 ANDROID_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$ANDROID_DIR/.." && pwd)"

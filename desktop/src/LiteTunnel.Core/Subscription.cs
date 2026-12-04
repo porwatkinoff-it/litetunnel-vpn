@@ -24,6 +24,9 @@ public sealed class SubscriptionResult
 
     /// <summary><c>happ://routing/...</c> lines found in the body; read later by the routing importer.</summary>
     public List<string> RoutingLines { get; } = [];
+
+    /// <summary>What came of asking for the provider's own groups; null when the answer itself could have held them.</summary>
+    public string? GroupsNote { get; set; }
 }
 
 public enum SubscriptionErrorKind { Http, Empty, NoServers, NothingSupported, DeviceLimit, DeviceIdRefused }
@@ -67,6 +70,22 @@ public static partial class SubscriptionParser
 
     [GeneratedRegex("^[A-Za-z][A-Za-z0-9+.-]*://", RegexOptions.Multiline)]
     private static partial Regex LinkScheme();
+
+    [GeneratedRegex("^[A-Za-z][A-Za-z0-9+.-]*(?=://)")]
+    private static partial Regex SchemeOfLink();
+
+    private static readonly HashSet<string> NotServers = ["http", "https", "happ", "incy", "tg", "mailto", "litetunnel"];
+    private static readonly HashSet<string> NotProxies = ["direct", "block", "dns", "selector", "urltest"];
+
+    /// <summary>
+    /// The scheme of a link to a server of a kind the app does not know, so that
+    /// it is counted as skipped. Web links, and those of other apps' routing and
+    /// settings, are not servers.
+    /// </summary>
+    internal static string? ServerScheme(string line) =>
+        SchemeOfLink().Match(line) is { Success: true } m && !NotServers.Contains(m.Value.ToLowerInvariant())
+            ? m.Value.ToLowerInvariant()
+            : null;
 
     public static SubscriptionResult Parse(byte[] body, IReadOnlyDictionary<string, string> headers)
     {
@@ -146,6 +165,7 @@ public static partial class SubscriptionParser
             ParseJson(text, result);
             return result;
         }
+        var unknown = new List<SkippedEntry>();
         foreach (var raw in Newlines().Split(text))
         {
             var line = raw.Trim();
@@ -165,6 +185,10 @@ public static partial class SubscriptionParser
                     result.Skipped.AddRange(inner.Skipped);
                     result.RoutingLines.AddRange(inner.RoutingLines);
                 }
+                else if (ServerScheme(line) is { } scheme)
+                {
+                    unknown.Add(new SkippedEntry(line, ShareLinkException.UnsupportedScheme(scheme).Message));
+                }
                 continue;
             }
             try
@@ -176,6 +200,8 @@ public static partial class SubscriptionParser
                 result.Skipped.Add(new SkippedEntry(line, e.Message));
             }
         }
+        // On their own they are no server list: NoServers says what came.
+        if (result.Servers.Count > 0 || result.Skipped.Count > 0) result.Skipped.AddRange(unknown);
         return result;
     }
 
@@ -210,7 +236,13 @@ public static partial class SubscriptionParser
     {
         foreach (var outbound in outbounds)
         {
-            if (ProxyProtocols.Of(outbound["type"]?.AsString) is not { } proto) continue;
+            var type = outbound["type"]?.AsString;
+            if (type is not null && ProxyProtocols.Of(type) is null && !NotProxies.Contains(type))
+            {
+                result.Skipped.Add(new SkippedEntry(outbound["tag"]?.AsString ?? type, ShareLinkException.UnsupportedScheme(type).Message));
+                continue;
+            }
+            if (ProxyProtocols.Of(type) is not { } proto) continue;
             if (outbound["server"]?.AsString is not { } host) continue;
             var port = outbound["server_port"]?.AsInt
                 ?? TextUtil.ParseInt(outbound["server_ports"]?[0]?.AsString?.Split(':')[0]);
@@ -296,8 +328,77 @@ public sealed class SubscriptionClient(IReadOnlyDictionary<string, string> devic
 
     private readonly TimeSpan _timeout = timeout ?? TimeSpan.FromSeconds(15);
 
-    public Task<SubscriptionResult> FetchAsync(Subscription subscription, CancellationToken cancellationToken = default) =>
-        WithJsonFallback(subscription.Url, url => LoadAsync(subscription, url, cancellationToken));
+    /// <summary>For an answer worth having only when it comes quickly.</summary>
+    private static readonly TimeSpan GroupsTimeout = TimeSpan.FromSeconds(6);
+
+    public async Task<SubscriptionResult> FetchAsync(Subscription subscription, CancellationToken cancellationToken = default)
+    {
+        var result = await WithJsonFallback(subscription.Url, url => LoadAsync(subscription, url, cancellationToken)).ConfigureAwait(false);
+        return await WithProviderGroups(result, subscription.Url, url => LoadAsync(subscription, url, cancellationToken, GroupsTimeout)).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Panels choose the format by the app's name and give one they do not
+    /// know a list of links, which cannot hold the provider's groups (Xray
+    /// balancers). The same servers with the groups are at an address any app
+    /// may ask: <c>&lt;address&gt;/json</c> in Remnawave, <c>&lt;address&gt;/v2ray-json</c> in
+    /// Marzban. Its answer is used when it has groups and no fewer servers.
+    /// </summary>
+    internal static async Task<SubscriptionResult> WithProviderGroups(
+        SubscriptionResult plain, string url, Func<string, Task<SubscriptionResult>> load)
+    {
+        static bool IsGroup(ParsedServer server) => ServerGroup.Members(server.Outbound) is not null;
+        if (!plain.Servers.Any(s => s.ShareLink is not null) || plain.Servers.Any(IsGroup)) return plain;
+        var refusal = "панель не отдаёт формат Xray JSON";
+        foreach (var format in new[] { "json", "v2ray-json" })
+        {
+            if (FormatUrl(url, format) is not { } address) break;
+            SubscriptionResult json;
+            try
+            {
+                json = await load(address).ConfigureAwait(false);
+            }
+            catch (SubscriptionException e) when (e.Kind == SubscriptionErrorKind.Http)
+            {
+                refusal = $"панель не отдаёт формат Xray JSON (ответ {e.Code})";
+                continue;
+            }
+            catch (SubscriptionException e)
+            {
+                refusal = e.Message;
+                continue;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                // No connection or no answer in time: the second would be the same.
+                refusal = "адрес Xray JSON не ответил";
+                break;
+            }
+            var groups = json.Servers.Where(IsGroup).ToList();
+            if (groups.Count == 0)
+            {
+                refusal = "в формате Xray JSON их нет";
+                continue;
+            }
+            var merged = new SubscriptionResult { Meta = plain.Meta };
+            merged.RoutingLines.AddRange(plain.RoutingLines);
+            if (json.Servers.Count - groups.Count < plain.Servers.Count)
+            {
+                // Fewer servers of their own: only the groups are new.
+                merged.Servers.AddRange(groups);
+                merged.Servers.AddRange(plain.Servers);
+                merged.Skipped.AddRange(plain.Skipped);
+            }
+            else
+            {
+                merged.Servers.AddRange(json.Servers);
+                merged.Skipped.AddRange(json.Skipped);
+            }
+            return merged;
+        }
+        plain.GroupsNote = refusal;
+        return plain;
+    }
 
     /// <summary>
     /// Some Remnawave panels answer blank on the plain address and serve the
@@ -324,15 +425,17 @@ public sealed class SubscriptionClient(IReadOnlyDictionary<string, string> devic
     }
 
     /// <summary>Null when the address already asks for JSON or has no path to add it to.</summary>
-    internal static string? JsonFormatUrl(string url)
+    internal static string? JsonFormatUrl(string url) => FormatUrl(url, "json");
+
+    internal static string? FormatUrl(string url, string format)
     {
         if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return null;
         var path = uri.AbsolutePath.TrimEnd('/');
-        if (path.Length == 0 || path.EndsWith("/json", StringComparison.Ordinal)) return null;
-        return $"{uri.GetLeftPart(UriPartial.Authority)}{path}/json{uri.Query}";
+        if (path.Length == 0 || path.EndsWith("/json", StringComparison.Ordinal) || path.EndsWith("/v2ray-json", StringComparison.Ordinal)) return null;
+        return $"{uri.GetLeftPart(UriPartial.Authority)}{path}/{format}{uri.Query}";
     }
 
-    private async Task<SubscriptionResult> LoadAsync(Subscription subscription, string url, CancellationToken cancellationToken)
+    private async Task<SubscriptionResult> LoadAsync(Subscription subscription, string url, CancellationToken cancellationToken, TimeSpan? timeout = null)
     {
         if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
             throw new IOException("Неверный адрес подписки");
@@ -343,7 +446,7 @@ public sealed class SubscriptionClient(IReadOnlyDictionary<string, string> devic
         foreach (var (name, value) in deviceHeaders) request.Headers.TryAddWithoutValidation(name, value);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        cts.CancelAfter(_timeout);
+        cts.CancelAfter(timeout ?? _timeout);
         try
         {
             using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cts.Token).ConfigureAwait(false);

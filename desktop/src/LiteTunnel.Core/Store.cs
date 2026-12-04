@@ -170,7 +170,8 @@ public static class StateCodec
         ("webPageUrl", s.WebPageUrl),
         ("announce", s.Announce),
         ("skippedCount", s.SkippedCount),
-        ("skippedReasons", Json.Strings(s.SkippedReasons)));
+        ("skippedReasons", Json.Strings(s.SkippedReasons)),
+        ("groupsNote", s.GroupsNote));
 
     private static Subscription? DecodeSubscription(Json json)
     {
@@ -195,6 +196,7 @@ public static class StateCodec
             Announce = json["announce"]?.AsString,
             SkippedCount = json["skippedCount"]?.AsInt ?? 0,
             SkippedReasons = (json["skippedReasons"]?.AsArray ?? []).Select(r => r.AsString).OfType<string>().ToList(),
+            GroupsNote = json["groupsNote"]?.AsString,
         };
     }
 

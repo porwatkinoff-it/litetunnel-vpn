@@ -10,7 +10,7 @@
 # dist/LiteTunnel-<version>-linux-x64.tar.gz at the repository root.
 set -euo pipefail
 
-SING_BOX_VERSION="${SING_BOX_VERSION:-1.14.4}"
+SING_BOX_VERSION="${SING_BOX_VERSION:-1.14.7}"
 DESKTOP="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$DESKTOP/.." && pwd)"
 DIST="$REPO/dist"

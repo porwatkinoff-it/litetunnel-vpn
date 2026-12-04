@@ -66,6 +66,12 @@ struct SubscriptionView: View {
 
                 Section("Состояние") {
                     LabeledContent("Серверов", value: "\(model.state.serverCount(in: draft.id))")
+                    LabeledContent("Автовыборов провайдера", value: "\(model.state.providerGroupCount(in: draft.id))")
+                    if let note = current.groupsNote {
+                        Text("Автовыборы: \(note)")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                     if current.skippedCount > 0 {
                         LabeledContent("Пропущено строк", value: "\(current.skippedCount)")
                         if let reasons = current.skippedReasons, !reasons.isEmpty {

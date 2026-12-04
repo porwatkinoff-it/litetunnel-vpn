@@ -17,7 +17,7 @@ lines = [
     "hy2://secret@127.0.0.1:20444?sni=example.com&insecure=1&obfs=salamander&obfs-password=xyz#E2E%20HY2",
     reality.format(pbk=wrong, name="BAD%20Reality%20key"),
     "hy2://secret@127.0.0.1:20444?sni=example.com&insecure=1&obfs=salamander&obfs-password=nope#BAD%20HY2%20obfs",
-    f"vless://{uuid}@127.0.0.1:1?type=xhttp&security=tls#Skipped%20XHTTP",
+    f"vless://{uuid}@127.0.0.1:1?type=xhttp&security=tls#BAD%20XHTTP",
 ]
 body = base64.b64encode("\n".join(lines).encode())
 
@@ -44,7 +44,7 @@ xray_body = json.dumps([
     xray("E2E Xray HY2", xray_hy2("secret")),
     xray("BAD Xray Reality key", xray_reality(wrong)),
     xray("BAD Xray HY2 auth", xray_hy2("nope")),
-    xray("Skipped Xray XHTTP", {"tag": "proxy", "protocol": "vless",
+    xray("BAD Xray XHTTP", {"tag": "proxy", "protocol": "vless",
                                 "settings": {"vnext": [{"address": "127.0.0.1", "port": 1, "users": [{"id": uuid}]}]},
                                 "streamSettings": {"network": "xhttp", "security": "tls"}}),
 ], ensure_ascii=False, indent=1).encode()

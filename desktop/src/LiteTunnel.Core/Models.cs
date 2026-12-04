@@ -142,6 +142,9 @@ public sealed record Subscription
     /// <summary>Why entries were skipped, without the entries: those hold keys.</summary>
     public IReadOnlyList<string> SkippedReasons { get; init; } = [];
 
+    /// <summary>Why the provider's own groups are not in the list, when they were asked for.</summary>
+    public string? GroupsNote { get; init; }
+
     public bool IsDue(DateTimeOffset now) =>
         LastUpdated is not { } last || now - last >= TimeSpan.FromHours(Math.Max(1, UpdateIntervalHours));
 }
@@ -346,6 +349,7 @@ public sealed record AppState
             LastError = null,
             SkippedCount = result.Skipped.Count,
             SkippedReasons = result.Skipped.Select(s => s.Reason).Distinct().Take(5).ToList(),
+            GroupsNote = result.GroupsNote,
         };
         var subs = Subscriptions.ToList();
         subs[index] = sub;
@@ -413,6 +417,9 @@ public sealed record AppState
 
     /// <summary>How many different servers a subscription holds, however many rows repeat them.</summary>
     public int ServerCount(Guid? subscriptionId) => ServerGroup.UniqueMembers(ServersOf(subscriptionId)).Count;
+
+    /// <summary>How many groups of its own the provider put in a subscription.</summary>
+    public int ProviderGroupCount(Guid? subscriptionId) => ServersOf(subscriptionId).Count(s => s.IsGroup && !s.IsAuto);
 
     /// <summary>The subscription's rows that make up a group, or null when not all of them are listed.</summary>
     private List<Server>? MemberRows(Server group)

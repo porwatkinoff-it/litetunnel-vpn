@@ -107,6 +107,15 @@ public sealed class SubscriptionEditViewModel : PageViewModel
 
     public bool HasSkippedReasons => HasSkipped && SkippedReasons.Length > 0;
 
+    public int ProviderGroups => Model.State.ProviderGroupCount(id);
+
+    public bool HasProviderGroups => ProviderGroups > 0;
+
+    /// <summary>Why the provider's auto-selects did not come, when they were asked for.</summary>
+    public string GroupsNote => Subscription?.GroupsNote is { } note ? $"Автовыборы: {note}" : "";
+
+    public bool HasGroupsNote => GroupsNote.Length > 0;
+
     public string Updated => Subscription?.LastUpdated is { } date ? Format.Date(date) : "ещё нет";
 
     public string? Error => Subscription?.LastError;
@@ -174,6 +183,7 @@ public sealed class SubscriptionEditViewModel : PageViewModel
         foreach (var property in new[]
         {
             nameof(ServerCount), nameof(Skipped), nameof(HasSkipped), nameof(SkippedReasons), nameof(HasSkippedReasons),
+            nameof(ProviderGroups), nameof(HasProviderGroups), nameof(GroupsNote), nameof(HasGroupsNote),
             nameof(Updated), nameof(Error), nameof(HasError), nameof(Usage), nameof(HasUsage), nameof(HasSupport),
             nameof(HasSite), nameof(IsRefreshing),
         }) Raise(property);

@@ -606,4 +606,127 @@ final class SubscriptionTests: XCTestCase {
         XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("lastUsedSubscriptionID"))
         XCTAssertNil(try JSONDecoder().decode(AppState.self, from: saved).lastUsedSubscriptionID)
     }
+
+    func testServersOfUnknownKindAreCounted() {
+        let links = SubscriptionParser.parseBody(Data("""
+        wireguard://key@example.com:51820#WG
+        https://example.com/help
+        happ://routing/add/e30=
+        trojan://secret@example.com:443#ok
+        """.utf8))
+        XCTAssertEqual(links.servers.count, 1)
+        XCTAssertEqual(links.skipped.count, 1)
+        XCTAssertTrue(links.skipped[0].reason.contains("wireguard"))
+
+        let json = SubscriptionParser.parseBody(Data("""
+        {"outbounds": [{"type": "selector", "tag": "s", "outbounds": ["a"]}, {"type": "direct", "tag": "d"},
+        {"type": "anytls", "tag": "a", "server": "example.com", "server_port": 443},
+        {"type": "trojan", "tag": "t", "server": "example.com", "server_port": 443, "password": "x"}]}
+        """.utf8))
+        XCTAssertEqual(json.servers.count, 1)
+        XCTAssertEqual(json.skipped.map(\.line), ["a"])
+    }
+
+    func testVLESSWithoutEncryptionGetsNone() throws {
+        let body = """
+        [{"remarks": "x", "outbounds": [{"tag": "proxy", "protocol": "vless",
+        "settings": {"vnext": [{"address": "example.com", "port": 443, "users": [{"id": "11111111-2222-3333-4444-555555555555"}]}]},
+        "streamSettings": {"network": "xhttp", "security": "tls"}}]},
+        {"remarks": "flat", "outbounds": [{"tag": "proxy", "protocol": "vless",
+        "settings": {"address": "example.org", "port": 443, "id": "11111111-2222-3333-4444-555555555555"},
+        "streamSettings": {"network": "xhttp", "security": "tls"}}]}]
+        """
+        let servers = SubscriptionParser.parseBody(Data(body.utf8)).servers
+        XCTAssertEqual(servers.count, 2)
+        XCTAssertEqual(servers[0].outbound["outbound"]?["settings"]?["vnext"]?[0]?["users"]?[0]?["encryption"]?.stringValue, "none")
+        XCTAssertEqual(servers[1].outbound["outbound"]?["settings"]?["encryption"]?.stringValue, "none")
+    }
+
+    // MARK: provider groups
+
+    private static let plainLinks = SubscriptionParser.parseBody(Data("""
+    trojan://secret@a.example.com:443#A
+    trojan://secret@b.example.com:443#B
+    """.utf8))
+
+    private static func xrayJSON(singles: Int) -> SubscriptionResult {
+        func proxy(_ tag: String, _ host: String) -> String {
+            """
+            {"tag": "\(tag)", "protocol": "trojan", "settings": {"servers": [{"address": "\(host)", "port": 443, "password": "secret"}]},
+            "streamSettings": {"network": "tcp", "security": "tls"}}
+            """
+        }
+        let rows = ["a", "b", "c"].prefix(singles).map { "{\"remarks\": \"\($0)\", \"outbounds\": [\(proxy("proxy", "\($0).example.com"))]}" }
+        let group = """
+        {"remarks": "Авто", "outbounds": [\(proxy("p-1", "a.example.com")), \(proxy("p-2", "b.example.com"))],
+        "routing": {"balancers": [{"tag": "b", "selector": ["p-"]}]}}
+        """
+        return SubscriptionParser.parseBody(Data("[\(([group] + rows).joined(separator: ","))]".utf8))
+    }
+
+    private func groups(_ result: SubscriptionResult) -> [String] {
+        result.servers.filter { ServerGroup.members(of: $0.outbound) != nil }.map(\.name)
+    }
+
+    func testProviderGroupsComeFromTheJSONAddress() async throws {
+        var asked: [String] = []
+        let result = await SubscriptionClient.withProviderGroups(Self.plainLinks, url: URL(string: "https://s.example.com/abc")!) { url in
+            asked.append(url.absoluteString)
+            return Self.xrayJSON(singles: 2)
+        }
+        XCTAssertEqual(asked, ["https://s.example.com/abc/json"])
+        XCTAssertEqual(groups(result), ["Авто"])
+        XCTAssertEqual(result.servers.count, 3)
+        XCTAssertNil(result.groupsNote)
+        var state = AppState()
+        let sub = Subscription(name: "s", url: URL(string: "https://s.example.com/abc")!)
+        state.subscriptions = [sub]
+        state.apply(result, to: sub.id)
+        XCTAssertEqual(state.providerGroupCount(in: sub.id), 1)
+        XCTAssertEqual(state.serverCount(in: sub.id), 2, "a group repeats the servers")
+    }
+
+    func testMarzbanAddressIsTriedNext() async {
+        var asked: [String] = []
+        let result = await SubscriptionClient.withProviderGroups(Self.plainLinks, url: URL(string: "https://s.example.com/abc/")!) { url in
+            asked.append(url.absoluteString)
+            if asked.count == 1 { throw SubscriptionError.http(404) }
+            return Self.xrayJSON(singles: 2)
+        }
+        XCTAssertEqual(asked, ["https://s.example.com/abc/json", "https://s.example.com/abc/v2ray-json"])
+        XCTAssertEqual(groups(result), ["Авто"])
+    }
+
+    func testNoServerIsLostForAGroup() async {
+        let result = await SubscriptionClient.withProviderGroups(Self.plainLinks, url: URL(string: "https://s.example.com/abc")!) { _ in
+            Self.xrayJSON(singles: 1)
+        }
+        XCTAssertEqual(groups(result), ["Авто"])
+        XCTAssertEqual(result.servers.map(\.name), ["Авто", "A", "B"])
+    }
+
+    func testPlainListStaysWhenThereIsNoJSON() async {
+        let url = URL(string: "https://s.example.com/abc")!
+        let refused = await SubscriptionClient.withProviderGroups(Self.plainLinks, url: url) { _ in throw SubscriptionError.http(404) }
+        XCTAssertEqual(refused.servers, Self.plainLinks.servers)
+        XCTAssertEqual(refused.groupsNote, "панель не отдаёт формат Xray JSON (ответ 404)")
+        var asked = 0
+        let silent = await SubscriptionClient.withProviderGroups(Self.plainLinks, url: url) { _ in
+            asked += 1
+            throw URLError(.timedOut)
+        }
+        XCTAssertEqual(silent.servers, Self.plainLinks.servers)
+        XCTAssertEqual(asked, 1)
+    }
+
+    func testJSONAnswerIsNotAskedForAgain() async {
+        var asked = 0
+        let json = Self.xrayJSON(singles: 2)
+        let result = await SubscriptionClient.withProviderGroups(json, url: URL(string: "https://s.example.com/abc")!) { _ in
+            asked += 1
+            return json
+        }
+        XCTAssertEqual(asked, 0)
+        XCTAssertEqual(result.servers, json.servers)
+    }
 }

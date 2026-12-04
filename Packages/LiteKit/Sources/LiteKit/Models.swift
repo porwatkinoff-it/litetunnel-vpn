@@ -142,6 +142,9 @@ public struct Subscription: Codable, Identifiable, Hashable, Sendable {
     public var skippedCount: Int
     /// Why entries were skipped, without the entries: those hold keys.
     public var skippedReasons: [String]?
+    /// Why the provider's own groups are not in the list, when they were asked for.
+    public var groupsNote: String?
+
     public init(id: UUID = UUID(), name: String, url: URL) {
         self.id = id
         self.name = name
@@ -330,6 +333,7 @@ public struct AppState: Codable, Sendable {
         sub.lastError = nil
         sub.skippedCount = result.skipped.count
         var seenReasons = Set<String>()
+        sub.groupsNote = result.groupsNote
         sub.skippedReasons = Array(result.skipped.map(\.reason).filter { seenReasons.insert($0).inserted }.prefix(5))
         subscriptions[index] = sub
 
@@ -388,6 +392,11 @@ public struct AppState: Codable, Sendable {
             selectedServerID = servers.first?.id
         }
         return servers != before
+    }
+
+    /// How many groups of its own the provider put in a subscription.
+    public func providerGroupCount(in subscriptionID: UUID?) -> Int {
+        servers(in: subscriptionID).filter { $0.isGroup && !$0.isAuto }.count
     }
 
     /// How many servers a subscription really has: groups repeat them.
