@@ -29,4 +29,12 @@ git -C "$SRC" apply --reverse --check "$HERE/registry.patch" 2>/dev/null || git 
 
 cd "$SRC"
 go get "github.com/xtls/xray-core@$XRAY_COMMIT"
+# Libraries inside the core with published vulnerabilities, raised to the fixed
+# versions (03.12.2026). Drop a line once sing-box itself requires that much.
+go get github.com/pion/dtls/v3@v3.1.14 \
+  github.com/insomniacslk/dhcp@c76316d4aa82 \
+  github.com/klauspost/compress@v1.20.2 \
+  github.com/andybalholm/brotli@v1.2.7 \
+  github.com/go-chi/chi/v5@v5.4.0 \
+  github.com/go-jose/go-jose/v4@v4.1.6
 go mod tidy
