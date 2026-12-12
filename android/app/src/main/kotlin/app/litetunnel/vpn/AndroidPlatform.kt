@@ -146,6 +146,9 @@ internal abstract class CorePlatform(context: Context) : PlatformInterface {
 
     override fun underNetworkExtension() = false
 
+    // Only Apple store builds refuse tun.loopback_address; Link is not from a store.
+    override fun underAppStore() = false
+
     override fun includeAllNetworks() = false
 
     override fun clearDNSCache() = Unit

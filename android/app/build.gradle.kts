@@ -21,12 +21,12 @@ android {
         applicationId = "app.litetunnel"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.1.14"
+        versionCode = 16
+        versionName = "0.1.15"
         // libbox.aar is built for these two only (scripts/build-libbox-android.sh).
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         // Shown in Settings; reading Libbox.version() would start the Go runtime in the UI.
-        buildConfigField("String", "CORE_VERSION", "\"1.14.7\"")
+        buildConfigField("String", "CORE_VERSION", "\"1.14.9\"")
     }
 
     signingConfigs {

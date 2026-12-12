@@ -4,7 +4,7 @@
 # small (iOS kills a packet tunnel that goes past ~50 MB).
 set -euo pipefail
 
-SING_BOX_TAG="${SING_BOX_TAG:-v1.14.7}"
+SING_BOX_TAG="${SING_BOX_TAG:-v1.14.9}"
 GOMOBILE_VERSION="v0.1.13"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/build/sing-box"

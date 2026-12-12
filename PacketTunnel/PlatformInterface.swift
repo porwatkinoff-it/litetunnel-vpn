@@ -96,6 +96,8 @@ final class PlatformInterface: NSObject, LibboxPlatformInterfaceProtocol {
     }
 
     func underNetworkExtension() -> Bool { true }
+    // Only App Store builds refuse tun.loopback_address; Link is not from the store.
+    func underAppStore() -> Bool { false }
     func includeAllNetworks() -> Bool { allNetworks }
 
     // Sockets the extension opens already bypass its own tunnel, so there is
